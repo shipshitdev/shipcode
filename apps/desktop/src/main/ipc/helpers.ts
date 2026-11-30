@@ -425,7 +425,8 @@ export async function syncLinkedPullRequestFeedback(
       queries.reviewFindings.supersedeOpen({ threadId: thread.id, source: 'pr_review' });
     }
     queries.githubIssues.reconcileCompletedFromEvidence(issue.id);
-    if (PR_REVIEW_PIPELINE_STATUSES.has(issue.pipelineStatus)) {
+    // A closed issue stays in its closed lane; review-lane statuses are for open work.
+    if (issue.state !== 'closed' && PR_REVIEW_PIPELINE_STATUSES.has(issue.pipelineStatus)) {
       queries.githubIssues.updatePipelineStatus(issue.id, ISSUE_PIPELINE_STATUS.completed);
       syncCachedIssuePipelineLabel(
         ghSync,
@@ -448,11 +449,15 @@ export async function syncLinkedPullRequestFeedback(
     unresolvedReviewComments: feedback.unresolvedReviewComments,
   });
   queries.githubIssues.reconcileCompletedFromEvidence(issue.id);
-  const reviewStatus = resolveLinkedPullRequestPipelineStatus(feedback);
-  if (issue.pipelineStatus !== reviewStatus) {
-    queries.githubIssues.updatePipelineStatus(issue.id, reviewStatus);
+  // A closed issue keeps its closed lane: PR feedback is still cached above, but
+  // must not pull the card back into a review lane or relabel it on GitHub.
+  if (issue.state !== 'closed') {
+    const reviewStatus = resolveLinkedPullRequestPipelineStatus(feedback);
+    if (issue.pipelineStatus !== reviewStatus) {
+      queries.githubIssues.updatePipelineStatus(issue.id, reviewStatus);
+    }
+    syncCachedIssuePipelineLabel(ghSync, project, issue, queries, reviewStatus);
   }
-  syncCachedIssuePipelineLabel(ghSync, project, issue, queries, reviewStatus);
   if (queries.reviewFindings) {
     const latestPlan = queries.plans.getLatest(thread.id);
     const findings = buildPullRequestFeedbackFindingInputs({

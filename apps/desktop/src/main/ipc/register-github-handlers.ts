@@ -130,14 +130,17 @@ function resolveOpenIssuePipelineStatus(
     : ISSUE_PIPELINE_STATUS.todo;
 }
 
-function hasLocalPipelineOwnership(localPipelineStatus: IssuePipelineStatus): boolean {
-  // Ownership is derived from the resolved pipeline status alone. The
-  // claimed_at/claimed_by columns exist but no production path writes them yet
-  // (tryClaim/releaseClaim are unused outside tests), so gating on them here
-  // made this guard permanently false — an authoritative refresh would then
-  // overwrite an actively-running issue's status with the Projects macro column
-  // and re-queue it for a duplicate pipeline run.
-  return LOCALLY_OWNED_PIPELINE_STATUSES.has(localPipelineStatus);
+function hasLocalPipelineOwnership(
+  localPipelineStatus: IssuePipelineStatus,
+  thread: ReturnType<IpcHandlerDeps['queries']['threads']['getById']> | null | undefined,
+): boolean {
+  // Ownership is a live pipeline thread, not a leftover status label. Gating
+  // on claimed_at was permanently false (no production writer). Gating on the
+  // status alone kept closed GitHub issues in Executing for months after the
+  // Projects column moved to Done.
+  if (!LOCALLY_OWNED_PIPELINE_STATUSES.has(localPipelineStatus)) return false;
+  if (!thread) return false;
+  return !STALE_LINK_THREAD_STATUSES.has(thread.status);
 }
 
 function pipelineStatusForProjectMacroColumn(
@@ -149,6 +152,34 @@ function pipelineStatusForProjectMacroColumn(
   if (macroColumn === 'deferred') return ISSUE_PIPELINE_STATUS.deferred;
   if (macroColumn === 'done') return ISSUE_PIPELINE_STATUS.closed;
   return null;
+}
+
+const CLOSURE_CHECK_CONCURRENCY = 8;
+
+// `gh issue list` is capped, so an issue missing from it is not proof it was
+// closed. Ask GitHub about each candidate and only report the ones it confirms
+// closed; a failed lookup leaves the issue untouched.
+async function confirmClosedOnGithub(
+  ghCli: GhCli,
+  candidates: GitHubIssueCacheRecord[],
+): Promise<Set<string>> {
+  const confirmed = new Set<string>();
+  for (let i = 0; i < candidates.length; i += CLOSURE_CHECK_CONCURRENCY) {
+    await Promise.all(
+      candidates.slice(i, i + CLOSURE_CHECK_CONCURRENCY).map(async (candidate) => {
+        try {
+          const live = await ghCli.getIssue(candidate.issueNumber);
+          if (live.state === 'closed') confirmed.add(candidate.id);
+        } catch (err) {
+          log.warn(
+            `[github:refresh-issues] could not verify closure of #${candidate.issueNumber}`,
+            err,
+          );
+        }
+      }),
+    );
+  }
+  return confirmed;
 }
 
 function updateIssuePipelineStatus(
@@ -208,13 +239,23 @@ function syncOpenIssueState(
     // add a custom lane without refresh silently translating it to a local lane
     // or overwriting it with stale cached state.
     if (!projectPipelineStatus || !macroColumn) {
-      if (hasLocalPipelineOwnership(localPipelineStatus)) {
+      if (hasLocalPipelineOwnership(localPipelineStatus, thread)) {
         queries.githubIssues.updatePipelineStatus(issue.id, localPipelineStatus);
       }
       return readBackIssue();
     }
 
-    if (!hasLocalPipelineOwnership(localPipelineStatus)) {
+    // A thread-less issue the user just queued has no thread to prove
+    // ownership yet, and GitHub's board can still show the lane it had before
+    // the move (Todo). Keep it queued so the scheduler's `getNextQueued()`
+    // still sees it; the sync below pushes the queued lane back to GitHub.
+    const isWaitingInQueue =
+      !thread &&
+      localPipelineStatus === ISSUE_PIPELINE_STATUS.queued &&
+      issue.pipelineStatus === ISSUE_PIPELINE_STATUS.queued &&
+      projectPipelineStatus === ISSUE_PIPELINE_STATUS.todo;
+
+    if (!isWaitingInQueue && !hasLocalPipelineOwnership(localPipelineStatus, thread)) {
       queries.githubIssues.updatePipelineStatus(issue.id, projectPipelineStatus);
       return readBackIssue();
     }
@@ -425,6 +466,19 @@ export function registerGitHubHandlers({
           }
         }
 
+        const listedOpen = new Set(
+          issues.filter((issue) => issue.state === 'open').map((issue) => issue.number),
+        );
+        const confirmedClosedIds = await confirmClosedOnGithub(
+          ghCli,
+          cached.filter(
+            (cachedIssue) =>
+              !cachedIssue.isQuickMode &&
+              cachedIssue.state === 'open' &&
+              !listedOpen.has(cachedIssue.issueNumber),
+          ),
+        );
+
         // Batch upsert in a single transaction to avoid per-issue WAL overhead.
         const newIssues: Array<{ number: number; url: string; record: GitHubIssueCacheRecord }> =
           [];
@@ -448,6 +502,26 @@ export function registerGitHubHandlers({
 
             if (!existingIssue && record.state === 'open' && !record.rulesAppliedAt) {
               newIssues.push({ number: issue.number, url: issue.url, record });
+            }
+          }
+
+          // Issues cached as open before the fetch and absent from the open
+          // list are closure candidates; GitHub confirmed each one above. Issues
+          // created after the snapshot are never candidates. A confirmed-closed
+          // issue still owned by a live pipeline thread keeps its lane
+          // (markClosedOnClose's running-phase guard), and a later refresh
+          // applies the closed lane once the thread has stopped.
+          for (const cachedIssue of queries.githubIssues.list(projectId)) {
+            if (cachedIssue.isQuickMode) continue;
+            if (cachedIssue.state === 'open') {
+              if (!confirmedClosedIds.has(cachedIssue.id)) continue;
+              queries.githubIssues.updateState(cachedIssue.id, 'closed');
+              queries.githubIssues.markClosedOnClose(cachedIssue.id);
+            } else if (
+              cachedIssue.state === 'closed' &&
+              cachedIssue.pipelineStatus !== ISSUE_PIPELINE_STATUS.closed
+            ) {
+              queries.githubIssues.markClosedOnClose(cachedIssue.id);
             }
           }
         });

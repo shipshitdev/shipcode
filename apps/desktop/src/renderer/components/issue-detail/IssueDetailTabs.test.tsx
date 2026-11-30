@@ -2,19 +2,21 @@
 
 import '@testing-library/jest-dom/vitest';
 import type { GitHubIssueCacheRecord, ReviewFindingRecord } from '@shipcode/shared';
-import { cleanup, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import type { ComponentProps } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { IssueDetailTabs } from './IssueDetailTabs';
 
-vi.mock('./CommentsTab', () => ({ CommentsTab: () => <div>comments tab</div> }));
+vi.mock('./CommentsTab', () => ({
+  CommentsTab: ({ issueNumber }: { issueNumber: number }) => (
+    <input aria-label="comment draft" data-issue-number={issueNumber} />
+  ),
+}));
 vi.mock('./ConsoleTab', () => ({ ConsoleTab: () => <div>console tab</div> }));
 vi.mock('./ConversationsTab', () => ({ ConversationsTab: () => <div>conversations tab</div> }));
 vi.mock('./DiffTab', () => ({ DiffTab: () => <div>diff tab</div> }));
 vi.mock('./FindingsTab', () => ({ FindingsTab: () => <div>findings tab</div> }));
 vi.mock('./IssueHistoryTab', () => ({ IssueHistoryTab: () => <div>activity tab</div> }));
-vi.mock('./IssueChatTab', () => ({
-  IssueChatTab: ({ threadId }: { threadId: string }) => <div>chat tab {threadId}</div>,
-}));
 vi.mock('./PlanHistoryTab', () => ({ PlanHistoryTab: () => <div>history tab</div> }));
 vi.mock('./PrdTab', () => ({ PrdTab: () => <div>issue tab</div> }));
 vi.mock('./RunsTab', () => ({ RunsTab: () => <div>runs tab</div> }));
@@ -101,14 +103,16 @@ function makeFinding(overrides: Partial<ReviewFindingRecord> = {}): ReviewFindin
   };
 }
 
-function renderTabs(
+function tabsElement(
   activeThreadId: string | null = 'thread-1',
   reviewFindings: ReviewFindingRecord[] = [],
+  activeIssue: GitHubIssueCacheRecord = makeIssue({ threadId: activeThreadId }),
+  extraProps: Partial<ComponentProps<typeof IssueDetailTabs>> = {},
 ) {
-  return render(
+  return (
     <IssueDetailTabs
-      activeIssue={makeIssue({ threadId: activeThreadId })}
-      activeTab={activeThreadId ? 'chat' : 'prd'}
+      activeIssue={activeIssue}
+      activeTab="chat"
       activeThreadId={activeThreadId}
       approvedAwaitingExecution={false}
       checkpoints={[]}
@@ -163,29 +167,110 @@ function renderTabs(
       onRefreshFromGithub={() => undefined}
       onRestoreCheckpoint={() => undefined}
       onStabilizePr={() => undefined}
-    />,
+      {...extraProps}
+    />
   );
 }
 
+function renderTabs(
+  activeThreadId: string | null = 'thread-1',
+  reviewFindings: ReviewFindingRecord[] = [],
+) {
+  return render(tabsElement(activeThreadId, reviewFindings));
+}
+
 describe('IssueDetailTabs', () => {
-  it('shows the issue Chat tab only when the issue has an active thread', () => {
+  it('renders issue context cards without a conversation tab', () => {
     const { unmount } = renderTabs('thread-1');
 
-    expect(screen.getByRole('tab', { name: 'Chat' })).toBeInTheDocument();
-    expect(screen.getByText('chat tab thread-1')).toBeInTheDocument();
+    expect(screen.getByTestId('issue-context-cards')).toBeInTheDocument();
+    expect(screen.getByTestId('issue-context-prd')).toBeInTheDocument();
+    expect(screen.getByText('issue tab')).toBeInTheDocument();
+    expect(screen.queryByTestId('conversation-surface')).not.toBeInTheDocument();
 
     unmount();
     renderTabs(null);
 
-    expect(screen.queryByRole('tab', { name: 'Chat' })).not.toBeInTheDocument();
+    expect(screen.getByTestId('issue-context-prd')).toBeInTheDocument();
+    expect(screen.queryByTestId('issue-context-findings')).not.toBeInTheDocument();
   });
 
-  it('shows the open review finding count in the Findings tab label', () => {
+  it('shows the open review finding count on the Findings card', () => {
     renderTabs('thread-1', [
       makeFinding(),
       makeFinding({ id: 'finding-2', fingerprint: 'finding-2', status: 'fixed' }),
     ]);
 
-    expect(screen.getByRole('tab', { name: 'Findings (1)' })).toBeInTheDocument();
+    expect(within(screen.getByTestId('issue-context-findings')).getByText('1')).toBeInTheDocument();
+  });
+
+  it('does not mount collapsed card content until the card is opened', () => {
+    renderTabs('thread-1');
+
+    expect(screen.getByText('issue tab')).toBeInTheDocument();
+    expect(screen.queryByLabelText('comment draft')).not.toBeInTheDocument();
+    expect(screen.queryByText('runs tab')).not.toBeInTheDocument();
+    expect(screen.queryByText('conversations tab')).not.toBeInTheDocument();
+
+    fireEvent.click(within(screen.getByTestId('issue-context-runs')).getByRole('button'));
+
+    expect(screen.getByText('runs tab')).toBeInTheDocument();
+  });
+
+  it('resets card state when the active issue changes', () => {
+    const first = makeIssue({ id: 'issue-1', issueNumber: 1, threadId: 'thread-1' });
+    const second = makeIssue({ id: 'issue-2', issueNumber: 2, threadId: 'thread-2' });
+    const { rerender } = render(tabsElement('thread-1', [], first));
+
+    fireEvent.click(within(screen.getByTestId('issue-context-comments')).getByRole('button'));
+    const draft = screen.getByLabelText('comment draft') as HTMLInputElement;
+    fireEvent.change(draft, { target: { value: 'draft for issue 1' } });
+    expect(draft.value).toBe('draft for issue 1');
+
+    rerender(tabsElement('thread-2', [], second));
+
+    const next = screen.getByLabelText('comment draft') as HTMLInputElement;
+    expect(next.dataset.issueNumber).toBe('2');
+    expect(next.value).toBe('');
+  });
+
+  it('opens the comments card once per composer request, not on every parent render', () => {
+    const issue = makeIssue({ threadId: 'thread-1' });
+    const firstHandler = vi.fn();
+    const { rerender } = render(
+      tabsElement('thread-1', [], issue, {
+        commentComposerRequestId: 1,
+        onActiveTabChange: firstHandler,
+      }),
+    );
+
+    expect(screen.getByLabelText('comment draft')).toBeInTheDocument();
+    expect(firstHandler).toHaveBeenCalledWith('comments');
+
+    fireEvent.click(within(screen.getByTestId('issue-context-comments')).getByRole('button'));
+    expect(screen.queryByLabelText('comment draft')).not.toBeInTheDocument();
+
+    // A parent re-render hands down a fresh inline callback with the same request id.
+    const secondHandler = vi.fn();
+    rerender(
+      tabsElement('thread-1', [], issue, {
+        commentComposerRequestId: 1,
+        onActiveTabChange: secondHandler,
+      }),
+    );
+
+    expect(screen.queryByLabelText('comment draft')).not.toBeInTheDocument();
+    expect(secondHandler).not.toHaveBeenCalled();
+
+    // A new request re-opens the card.
+    rerender(
+      tabsElement('thread-1', [], issue, {
+        commentComposerRequestId: 2,
+        onActiveTabChange: secondHandler,
+      }),
+    );
+
+    expect(screen.getByLabelText('comment draft')).toBeInTheDocument();
+    expect(secondHandler).toHaveBeenCalledWith('comments');
   });
 });

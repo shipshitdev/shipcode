@@ -27,8 +27,8 @@ export interface WorktreeCreateResult {
   branch: string;
   /**
    * The ref the worktree was actually forked from. Normally `origin/<base>`
-   * (after a fresh fetch); falls back to the local `<base>` when the fetch
-   * failed.
+   * (after a fresh fetch); falls back to a local ref when the fetch failed, or
+   * to the repo default (`main`/`master`) when the stored base no longer exists.
    */
   baseRef: string;
   /**
@@ -36,6 +36,13 @@ export interface WorktreeCreateResult {
    * ref. Callers should surface a "base may be stale" warning to the user.
    */
   baseStale: boolean;
+  /**
+   * True only when the requested base was missing locally and `ls-remote`
+   * confirmed it is gone from origin, so a fallback fork reflects a real branch
+   * rename rather than a transient fetch failure. Only then is it safe for
+   * callers to treat the fallback as the project's new default branch.
+   */
+  baseConfirmedAbsent: boolean;
 }
 
 export interface WorktreeManagerOptions {
@@ -136,6 +143,16 @@ export class WorktreeManager {
     }
   }
 
+  /** True when `ref` names a commit — local branch, remote-tracking, or SHA. */
+  private async commitExists(ref: string): Promise<boolean> {
+    try {
+      await this.git.raw(['rev-parse', '--verify', '--quiet', `${ref}^{commit}`]);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   /**
    * Find a non-colliding branch name by appending -2, -3, etc.
    */
@@ -201,7 +218,11 @@ export class WorktreeManager {
     // Fork from the freshest remote tip, not a possibly-stale local ref.
     // Resolve once, before the retry loop, so a concurrent-collision retry
     // never re-fetches.
-    const { ref: forkRef, stale: baseStale } = await this.resolveForkBase(base);
+    const {
+      ref: forkRef,
+      stale: baseStale,
+      confirmedAbsent: baseConfirmedAbsent,
+    } = await this.resolveForkBase(base);
 
     // Retry loop: if a concurrent start grabs the branch between our check
     // and the actual `worktree add`, bump the suffix and try again.
@@ -225,7 +246,7 @@ export class WorktreeManager {
           worktreePath,
           forkRef,
         ]);
-        return { worktreePath, branch, baseRef: forkRef, baseStale };
+        return { worktreePath, branch, baseRef: forkRef, baseStale, baseConfirmedAbsent };
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         const isCollision = /already exists|is already checked out/i.test(msg);
@@ -423,15 +444,71 @@ export class WorktreeManager {
    * On any fetch failure — offline, no `origin` remote, or a base branch that
    * does not exist on the remote — fall back to the local ref and flag it stale
    * so callers can warn the user instead of silently forking from old code.
+   *
+   * If the stored base itself is gone (project still says `develop` after the
+   * repo moved to `master`), try the real default, then `main`/`master`, rather
+   * than handing `git worktree add` an unresolvable name.
    */
-  private async resolveForkBase(base: string): Promise<{ ref: string; stale: boolean }> {
+  private async resolveForkBase(
+    base: string,
+  ): Promise<{ ref: string; stale: boolean; confirmedAbsent: boolean }> {
     // Already a remote-tracking ref: nothing to freshen locally, use as-is.
-    if (base.startsWith('origin/')) return { ref: base, stale: false };
+    if (base.startsWith('origin/')) return { ref: base, stale: false, confirmedAbsent: false };
+
+    const fromRemote = await this.fetchOriginBranch(base);
+    if (fromRemote) return { ref: fromRemote, stale: false, confirmedAbsent: false };
+    if (await this.commitExists(base)) return { ref: base, stale: true, confirmedAbsent: false };
+
+    // Neither fetchable nor local. Distinguish "branch deleted on origin" from
+    // "origin unreachable" before any fallback is reported as a rename.
+    const confirmedAbsent = await this.remoteBranchConfirmedAbsent(base);
+
+    const fallbacks: string[] = [];
+    const push = (name: string) => {
+      const trimmed = name.trim();
+      if (!trimmed || trimmed === base || trimmed.startsWith('origin/')) return;
+      if (fallbacks.includes(trimmed)) return;
+      fallbacks.push(trimmed);
+    };
+    push(await this.getDefaultBranch());
+    push('main');
+    push('master');
+
+    for (const candidate of fallbacks) {
+      const remote = await this.fetchOriginBranch(candidate);
+      if (remote) return { ref: remote, stale: false, confirmedAbsent };
+      if (await this.commitExists(candidate)) {
+        return { ref: candidate, stale: true, confirmedAbsent };
+      }
+    }
+
+    throw new Error(
+      `Cannot create worktree: base branch '${base}' does not exist locally or on origin`,
+    );
+  }
+
+  /**
+   * True only when origin answered and has no such branch. A failed
+   * `ls-remote` (offline, auth) is unknown, not absent.
+   */
+  private async remoteBranchConfirmedAbsent(branch: string): Promise<boolean> {
     try {
-      await this.git.fetch('origin', base);
-      return { ref: `origin/${base}`, stale: false };
+      const out = await this.git.raw(['ls-remote', '--heads', 'origin', branch]);
+      return typeof out === 'string' && out.trim() === '';
     } catch {
-      return { ref: base, stale: true };
+      return false;
+    }
+  }
+
+  private async fetchOriginBranch(branch: string): Promise<string | null> {
+    try {
+      // Explicit refspec: a bare `fetch origin <branch>` follows
+      // `remote.origin.fetch`, which a custom mapping can point away from
+      // `refs/remotes/origin/*`, leaving the `origin/<branch>` we return stale.
+      await this.git.fetch('origin', `+refs/heads/${branch}:refs/remotes/origin/${branch}`);
+      return `origin/${branch}`;
+    } catch {
+      return null;
     }
   }
 }

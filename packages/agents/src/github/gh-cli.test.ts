@@ -421,7 +421,7 @@ describe('GhCli', () => {
   });
 
   describe('listAllIssues', () => {
-    it('returns mapped issues with --limit 200', async () => {
+    it('returns mapped open issues with --limit 1000', async () => {
       const raw = [
         {
           number: 10,
@@ -443,9 +443,12 @@ describe('GhCli', () => {
       expect(issues[0].updatedAt).toBe('2026-04-30T08:00:00Z');
       expect(mockExecFileAsync).toHaveBeenCalledWith(
         'gh',
-        expect.arrayContaining(['--limit', '200']),
-        ghExecOptions,
+        expect.arrayContaining(['issue', 'list', '--state', 'open', '--limit', '1000']),
+        { ...ghExecOptions, maxBuffer: expect.any(Number) },
       );
+      // Bodies for 1000 issues overflow execFile's 1 MiB default.
+      const options = mockExecFileAsync.mock.calls[0][2] as { maxBuffer: number };
+      expect(options.maxBuffer).toBeGreaterThan(1024 * 1024);
     });
 
     it('returns empty array for empty response', async () => {

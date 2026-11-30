@@ -553,6 +553,45 @@ describe('syncLinkedPullRequestFeedback', () => {
     );
   });
 
+  it('keeps a closed issue in its lane when its linked PR is still open', async () => {
+    const queries = makeFeedbackQueries({ id: 'thread-1', githubPrNumber: 17 });
+    ghCliGetPullRequestFeedbackMock.mockResolvedValueOnce(makeFeedback());
+    const ghSync = { getProject: vi.fn(), syncToGithub: vi.fn(async () => undefined) };
+
+    await syncLinkedPullRequestFeedback(
+      makeProject() as never,
+      makeIssue({ state: 'closed', pipelineStatus: 'completed' }) as never,
+      queries,
+      notificationService as never,
+      chatNotificationService as never,
+      ghSync as never,
+    );
+
+    expect(queries.githubIssues.updatePullRequestFeedback).toHaveBeenCalledWith(
+      'issue-1',
+      expect.objectContaining({ linkedPrNumber: 17 }),
+    );
+    expect(queries.githubIssues.updatePipelineStatus).not.toHaveBeenCalled();
+    expect(ghSync.syncToGithub).not.toHaveBeenCalled();
+  });
+
+  it('does not rewrite the status of a closed issue whose linked PR disappears', async () => {
+    const queries = makeFeedbackQueries({ id: 'thread-1', githubPrNumber: null });
+    const ghSync = { getProject: vi.fn(), syncToGithub: vi.fn(async () => undefined) };
+
+    await syncLinkedPullRequestFeedback(
+      makeProject() as never,
+      makeIssue({ state: 'closed', pipelineStatus: 'needs_review' }) as never,
+      queries,
+      notificationService as never,
+      chatNotificationService as never,
+      ghSync as never,
+    );
+
+    expect(queries.githubIssues.updatePipelineStatus).not.toHaveBeenCalled();
+    expect(ghSync.syncToGithub).not.toHaveBeenCalled();
+  });
+
   it('syncs linked PR feedback and fires notifications when CI becomes blocked', async () => {
     const queries = makeFeedbackQueries({
       id: 'thread-1',

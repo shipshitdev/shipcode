@@ -12,6 +12,13 @@ const mockCreateWorktree = vi.hoisted(() =>
   })),
 );
 
+vi.mock('@shipcode/agents', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@shipcode/agents')>()),
+  GhCli: class {
+    getIssue = vi.fn(async () => ({ number: 12, state: 'open' }));
+  },
+}));
+
 vi.mock('@shipcode/git', () => ({
   WorktreeManager: class {
     assertRegistered = mockAssertRegistered;

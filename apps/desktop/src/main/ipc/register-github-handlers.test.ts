@@ -380,6 +380,8 @@ describe('registerGitHubHandlers', () => {
       resetStaleApproval: vi.fn(() => 0),
       markTriageRulesApplied: vi.fn(),
       recordTriageRulesFailure: vi.fn(),
+      updateState: vi.fn(),
+      markClosedOnClose: vi.fn(),
       runInTransaction: vi.fn((fn: () => unknown) => fn()),
       ...overrides,
     };
@@ -1031,9 +1033,8 @@ describe('registerGitHubHandlers', () => {
     const deferredIssue = { ...baseIssue, id: 'deferred', issueNumber: 11, pipelineStatus: 'todo' };
     const doneIssue = { ...baseIssue, id: 'done', issueNumber: 12, pipelineStatus: 'todo' };
     const reviewIssue = { ...baseIssue, id: 'review', issueNumber: 13, pipelineStatus: 'todo' };
-    // Ownership derives from the local pipeline status alone — no claim row is
-    // required. A `needs_review` lane is preserved even though the board moved
-    // this issue to Done.
+    // Leftover pipeline labels without a live thread do not own the lane.
+    // A `needs_review` / `executing` cache row must yield to GitHub Done.
     const claimedReviewIssue = {
       ...baseIssue,
       id: 'claimed-review',
@@ -1079,7 +1080,19 @@ describe('registerGitHubHandlers', () => {
       unknownIssue,
       quickIssue,
     ];
-    listAllIssuesMock.mockResolvedValue([]);
+    listAllIssuesMock.mockResolvedValue(
+      cachedAfterSync
+        .filter((issue) => !issue.isQuickMode)
+        .map((issue) => ({
+          number: issue.issueNumber,
+          title: issue.title,
+          body: issue.body,
+          labels: issue.labels,
+          assignee: null,
+          state: 'open',
+          url: `https://github.com/acme/repo/issues/${issue.issueNumber}`,
+        })),
+    );
     fetchProjectStatusesMock.mockResolvedValue(
       new Map([
         [10, { raw: 'Todo' }],
@@ -1102,7 +1115,12 @@ describe('registerGitHubHandlers', () => {
         {
           list: vi.fn().mockReturnValueOnce([]).mockReturnValue(cachedAfterSync),
           getByNumber: vi.fn(() => null),
-          upsert: vi.fn(),
+          upsert: vi.fn((input: { issueNumber: number; state: 'open' | 'closed' }) => ({
+            ...baseIssue,
+            id: `upsert-${input.issueNumber}`,
+            issueNumber: input.issueNumber,
+            state: input.state,
+          })),
           markClosedOnClose: vi.fn(),
           updateState: vi.fn(),
           clearArchivedAt: vi.fn(),
@@ -1152,22 +1170,273 @@ describe('registerGitHubHandlers', () => {
     );
     expect(queries.githubIssues.updatePipelineStatus).toHaveBeenCalledWith(
       'claimed-review',
-      'needs_review',
+      'closed',
     );
-    expect(queries.githubIssues.updatePipelineStatus).toHaveBeenCalledWith('active', 'executing');
-    expect(queries.githubIssues.updatePipelineStatus).not.toHaveBeenCalledWith('active', 'closed');
+    expect(queries.githubIssues.updatePipelineStatus).toHaveBeenCalledWith('active', 'closed');
     expect(queries.githubIssues.updatePipelineStatus).toHaveBeenCalledWith('labeled', 'queued');
     expect(queries.githubIssues.updatePipelineStatus).not.toHaveBeenCalledWith(
       'unknown',
       expect.anything(),
     );
     expect(queries.githubIssues.updatePipelineStatus).not.toHaveBeenCalledWith('quick', 'closed');
-    expect(syncToGithub).toHaveBeenCalledWith(
+    expect(syncToGithub).not.toHaveBeenCalledWith(
       expect.objectContaining({ issueNumber: 14, pipelineStatus: 'executing' }),
     );
-    expect(syncToGithub).toHaveBeenCalledWith(
-      expect.objectContaining({ issueNumber: 17, pipelineStatus: 'needs_review' }),
+  });
+
+  it('closes cached open issues that GitHub no longer lists and confirms closed', async () => {
+    const zombie = {
+      ...baseIssue,
+      id: 'zombie-13',
+      issueNumber: 13,
+      state: 'open',
+      pipelineStatus: 'executing',
+      labels: ['shipcode:pipeline:executing'],
+      threadId: null,
+    };
+    listAllIssuesMock.mockResolvedValue([]);
+    getIssueMock.mockResolvedValue({ ...baseIssue, number: 13, state: 'closed' });
+    const queries = {
+      projects: {
+        getById: vi.fn(() => ({ ...baseProject, path: '/tmp' })),
+        updateGithubRepoIdentity: vi.fn(),
+      },
+      githubIssues: buildGithubIssuesQueries(
+        {
+          list: vi.fn(() => [zombie]),
+          getByNumber: vi.fn(() => null),
+          upsert: vi.fn(),
+          updateState: vi.fn(),
+          markClosedOnClose: vi.fn(),
+          clearArchivedAt: vi.fn(),
+          setPriority: vi.fn(),
+          setIssueType: vi.fn(),
+          archiveIssues: vi.fn(),
+        },
+        [zombie],
+      ),
+      issueEdges: { replaceBodyEdges: vi.fn() },
+      threads: {
+        getById: vi.fn(() => null),
+        getByProjectAndGithubIssue: vi.fn(() => null),
+      },
+    };
+
+    registerGitHubHandlers({
+      ipcMain,
+      mainWindow: mainWindow as never,
+      queries: queries as never,
+      pipeline: {} as never,
+      emitter: { emit: vi.fn() } as never,
+      notificationService: {} as never,
+      chatNotificationService: {} as never,
+      processManager: {} as never,
+    });
+
+    const refresh = handlers.get('github:refresh-issues');
+    if (!refresh) throw new Error('github:refresh-issues handler not registered');
+    await refresh(undefined, { projectId: 'project-1', force: true });
+
+    expect(queries.githubIssues.updateState).toHaveBeenCalledWith('zombie-13', 'closed');
+    expect(queries.githubIssues.markClosedOnClose).toHaveBeenCalledWith('zombie-13');
+  });
+
+  function buildSweepHarness(options: {
+    beforeFetch: unknown[];
+    afterFetch: unknown[];
+    project?: Record<string, unknown>;
+    updatePipelineStatus?: ReturnType<typeof vi.fn>;
+  }) {
+    const queries = {
+      projects: {
+        getById: vi.fn(() => ({ ...baseProject, path: '/tmp', ...options.project })),
+        updateGithubRepoIdentity: vi.fn(),
+      },
+      githubIssues: buildGithubIssuesQueries(
+        {
+          list: vi
+            .fn()
+            .mockReturnValueOnce(options.beforeFetch)
+            .mockReturnValue(options.afterFetch),
+          getByNumber: vi.fn(() => null),
+          upsert: vi.fn((input: { issueNumber: number }) =>
+            (options.afterFetch as Array<{ issueNumber: number }>).find(
+              (candidate) => candidate.issueNumber === input.issueNumber,
+            ),
+          ),
+          updateState: vi.fn(),
+          markClosedOnClose: vi.fn(),
+          clearArchivedAt: vi.fn(),
+          setPriority: vi.fn(),
+          setIssueType: vi.fn(),
+          archiveIssues: vi.fn(),
+          ...(options.updatePipelineStatus
+            ? { updatePipelineStatus: options.updatePipelineStatus }
+            : {}),
+        },
+        options.afterFetch,
+      ),
+      issueEdges: { replaceBodyEdges: vi.fn() },
+      threads: {
+        getById: vi.fn(() => null),
+        getByProjectAndGithubIssue: vi.fn(() => null),
+      },
+    };
+    registerGitHubHandlers({
+      ipcMain,
+      mainWindow: mainWindow as never,
+      queries: queries as never,
+      pipeline: {} as never,
+      emitter: { emit: vi.fn() } as never,
+      notificationService: {} as never,
+      chatNotificationService: {} as never,
+      processManager: {} as never,
+      ghSync: { syncToGithub: vi.fn(async () => undefined) } as never,
+    });
+    const refresh = handlers.get('github:refresh-issues');
+    if (!refresh) throw new Error('github:refresh-issues handler not registered');
+    return { queries, refresh };
+  }
+
+  it('does not close an unlisted issue that GitHub still reports as open', async () => {
+    // The open list is capped, so absence alone is not evidence of closure.
+    const beyondCap = { ...baseIssue, id: 'beyond-cap', issueNumber: 1500, state: 'open' };
+    listAllIssuesMock.mockResolvedValue([]);
+    getIssueMock.mockResolvedValue({ ...baseIssue, number: 1500, state: 'open' });
+    const { queries, refresh } = buildSweepHarness({
+      beforeFetch: [beyondCap],
+      afterFetch: [beyondCap],
+    });
+
+    await refresh(undefined, { projectId: 'project-1', force: true });
+
+    expect(getIssueMock).toHaveBeenCalledWith(1500);
+    expect(queries.githubIssues.updateState).not.toHaveBeenCalledWith('beyond-cap', 'closed');
+    expect(queries.githubIssues.markClosedOnClose).not.toHaveBeenCalledWith('beyond-cap');
+  });
+
+  it('leaves an issue untouched when the closure lookup fails', async () => {
+    const unknown = { ...baseIssue, id: 'lookup-fails', issueNumber: 77, state: 'open' };
+    listAllIssuesMock.mockResolvedValue([]);
+    getIssueMock.mockRejectedValue(new Error('rate limited'));
+    const { queries, refresh } = buildSweepHarness({
+      beforeFetch: [unknown],
+      afterFetch: [unknown],
+    });
+
+    await refresh(undefined, { projectId: 'project-1', force: true });
+
+    expect(queries.githubIssues.updateState).not.toHaveBeenCalledWith('lookup-fails', 'closed');
+  });
+
+  it('never closes an issue that was cached after the inventory fetch began', async () => {
+    const createdMidRefresh = { ...baseIssue, id: 'created-late', issueNumber: 90, state: 'open' };
+    listAllIssuesMock.mockResolvedValue([]);
+    getIssueMock.mockResolvedValue({ ...baseIssue, number: 90, state: 'closed' });
+    const { queries, refresh } = buildSweepHarness({
+      beforeFetch: [],
+      afterFetch: [createdMidRefresh],
+    });
+
+    await refresh(undefined, { projectId: 'project-1', force: true });
+
+    expect(getIssueMock).not.toHaveBeenCalledWith(90);
+    expect(queries.githubIssues.updateState).not.toHaveBeenCalledWith('created-late', 'closed');
+    expect(queries.githubIssues.markClosedOnClose).not.toHaveBeenCalledWith('created-late');
+  });
+
+  it('applies the closed lane on a later refresh once the owning thread has stopped', async () => {
+    // The first sweep closed the issue but its running thread kept the lane.
+    const closedWhileRunning = {
+      ...baseIssue,
+      id: 'closed-while-running',
+      issueNumber: 55,
+      state: 'closed',
+      pipelineStatus: 'executing',
+    };
+    const alreadyClosed = {
+      ...baseIssue,
+      id: 'already-closed',
+      issueNumber: 56,
+      state: 'closed',
+      pipelineStatus: 'closed',
+    };
+    listAllIssuesMock.mockResolvedValue([]);
+    const { queries, refresh } = buildSweepHarness({
+      beforeFetch: [closedWhileRunning, alreadyClosed],
+      afterFetch: [closedWhileRunning, alreadyClosed],
+    });
+
+    await refresh(undefined, { projectId: 'project-1', force: true });
+
+    expect(queries.githubIssues.markClosedOnClose).toHaveBeenCalledWith('closed-while-running');
+    expect(queries.githubIssues.markClosedOnClose).not.toHaveBeenCalledWith('already-closed');
+  });
+
+  it('keeps a thread-less queued issue queued when the board still shows Todo', async () => {
+    const queuedIssue = {
+      ...baseIssue,
+      id: 'queued-waiting',
+      issueNumber: 61,
+      state: 'open',
+      labels: [],
+      pipelineStatus: 'queued',
+      threadId: null,
+    };
+    const todoIssue = {
+      ...baseIssue,
+      id: 'plain-todo',
+      issueNumber: 62,
+      state: 'open',
+      labels: [],
+      pipelineStatus: 'closed',
+      threadId: null,
+    };
+    listAllIssuesMock.mockResolvedValue(
+      [queuedIssue, todoIssue].map((issue) => ({
+        number: issue.issueNumber,
+        title: issue.title,
+        body: issue.body,
+        labels: issue.labels,
+        assignee: null,
+        state: 'open',
+        url: `https://github.com/acme/repo/issues/${issue.issueNumber}`,
+      })),
     );
+    fetchProjectStatusesMock.mockResolvedValue(
+      new Map([
+        [61, { raw: 'Todo' }],
+        [62, { raw: 'Todo' }],
+      ]),
+    );
+    const { queries, refresh } = buildSweepHarness({
+      beforeFetch: [],
+      afterFetch: [queuedIssue, todoIssue],
+      project: {
+        githubProjectUrl: 'https://github.com/orgs/acme/projects/1',
+        githubStatusMapping: {
+          todo: { name: 'Todo', optionId: 'todo-id' },
+          inProgress: { name: 'In Progress', optionId: 'progress-id' },
+          humanReview: { name: 'Human Review', optionId: 'review-id' },
+          deferred: { name: 'Deferred', optionId: 'deferred-id' },
+          done: { name: 'Done', optionId: 'done-id' },
+        },
+      },
+      updatePipelineStatus: vi.fn(),
+    });
+
+    await refresh(undefined, { projectId: 'project-1', force: true });
+
+    expect(queries.githubIssues.updatePipelineStatus).toHaveBeenCalledWith(
+      'queued-waiting',
+      'queued',
+    );
+    expect(queries.githubIssues.updatePipelineStatus).not.toHaveBeenCalledWith(
+      'queued-waiting',
+      'todo',
+    );
+    // A plain stale cached lane still yields to the board.
+    expect(queries.githubIssues.updatePipelineStatus).toHaveBeenCalledWith('plain-todo', 'todo');
   });
 
   it('rejects refresh when the project is missing or the repo path is gone', async () => {

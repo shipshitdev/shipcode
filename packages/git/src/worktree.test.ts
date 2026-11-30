@@ -19,6 +19,10 @@ vi.mock('simple-git', () => ({
 
 import { WorktreeManager } from './worktree';
 
+function originRefspec(branch: string): string {
+  return `+refs/heads/${branch}:refs/remotes/origin/${branch}`;
+}
+
 describe('WorktreeManager', () => {
   const defaultUntitledIssueWorktreePath = path.join(
     os.homedir(),
@@ -141,10 +145,11 @@ branch refs/heads/shipyard/not-ours
       branch: 'shipcode/42-fix-openrouter-tier-1',
       baseRef: 'origin/main',
       baseStale: false,
+      baseConfirmedAbsent: false,
     });
 
     // Freshens the base from origin before forking.
-    expect(gitMock.fetch).toHaveBeenCalledWith('origin', 'main');
+    expect(gitMock.fetch).toHaveBeenCalledWith('origin', originRefspec('main'));
     expect(gitMock.raw).toHaveBeenNthCalledWith(1, ['worktree', 'prune']);
     expect(gitMock.raw).toHaveBeenNthCalledWith(3, [
       '-c',
@@ -165,6 +170,7 @@ branch refs/heads/shipyard/not-ours
     gitMock.raw
       .mockResolvedValueOnce('')
       .mockRejectedValueOnce(new Error('branch not found'))
+      .mockResolvedValueOnce('abc123')
       .mockResolvedValueOnce('');
     const manager = new WorktreeManager('/repo/project', {
       worktreeRoot: '/tmp/shipcode-worktrees',
@@ -175,10 +181,11 @@ branch refs/heads/shipyard/not-ours
       branch: 'shipcode/42-fix-openrouter-tier-1',
       baseRef: 'main',
       baseStale: true,
+      baseConfirmedAbsent: false,
     });
 
     // Forks from the local ref, not origin/*, when the remote is unreachable.
-    expect(gitMock.raw).toHaveBeenNthCalledWith(3, [
+    expect(gitMock.raw).toHaveBeenNthCalledWith(4, [
       '-c',
       'branch.autoSetupMerge=false',
       '-c',
@@ -190,6 +197,83 @@ branch refs/heads/shipyard/not-ours
       '/tmp/shipcode-worktrees/project-9a1fd1/42-fix-openrouter-tier-1',
       'main',
     ]);
+  });
+
+  it('forks from the repo default when the stored base branch no longer exists', async () => {
+    gitMock.fetch
+      .mockRejectedValueOnce(new Error("couldn't find remote ref develop"))
+      .mockResolvedValueOnce('');
+    gitMock.raw
+      .mockResolvedValueOnce('')
+      .mockRejectedValueOnce(new Error('branch not found'))
+      .mockRejectedValueOnce(new Error('needed a single revision'))
+      .mockResolvedValueOnce('')
+      .mockResolvedValueOnce('origin/master')
+      .mockResolvedValueOnce('');
+    const manager = new WorktreeManager('/repo/project', {
+      worktreeRoot: '/tmp/shipcode-worktrees',
+    });
+
+    await expect(manager.create(547, 'conversation surface', 'develop')).resolves.toEqual({
+      worktreePath: '/tmp/shipcode-worktrees/project-9a1fd1/547-conversation-surface',
+      branch: 'shipcode/547-conversation-surface',
+      baseRef: 'origin/master',
+      baseStale: false,
+      baseConfirmedAbsent: true,
+    });
+    expect(gitMock.raw).toHaveBeenCalledWith(['ls-remote', '--heads', 'origin', 'develop']);
+
+    expect(gitMock.fetch).toHaveBeenNthCalledWith(1, 'origin', originRefspec('develop'));
+    expect(gitMock.fetch).toHaveBeenNthCalledWith(2, 'origin', originRefspec('master'));
+    expect(gitMock.raw).toHaveBeenLastCalledWith([
+      '-c',
+      'branch.autoSetupMerge=false',
+      '-c',
+      'push.autoSetupRemote=false',
+      'worktree',
+      'add',
+      '-b',
+      'shipcode/547-conversation-surface',
+      '/tmp/shipcode-worktrees/project-9a1fd1/547-conversation-surface',
+      'origin/master',
+    ]);
+  });
+
+  it('does not confirm the base absent when origin cannot be queried', async () => {
+    gitMock.fetch
+      .mockRejectedValueOnce(new Error('could not read from remote'))
+      .mockResolvedValueOnce('');
+    gitMock.raw
+      .mockResolvedValueOnce('')
+      .mockRejectedValueOnce(new Error('branch not found'))
+      .mockRejectedValueOnce(new Error('needed a single revision'))
+      .mockRejectedValueOnce(new Error('could not read from remote'))
+      .mockResolvedValueOnce('origin/master')
+      .mockResolvedValueOnce('');
+    const manager = new WorktreeManager('/repo/project', {
+      worktreeRoot: '/tmp/shipcode-worktrees',
+    });
+
+    await expect(manager.create(547, 'conversation surface', 'develop')).resolves.toMatchObject({
+      baseRef: 'origin/master',
+      baseConfirmedAbsent: false,
+    });
+  });
+
+  it('rejects worktree create when no candidate base branch exists', async () => {
+    gitMock.fetch.mockRejectedValue(new Error("couldn't find remote ref"));
+    gitMock.raw.mockImplementation(async (args: string[]) => {
+      if (args.includes('prune')) return '';
+      throw new Error('needed a single revision');
+    });
+    gitMock.branchLocal.mockResolvedValue({ all: [], current: '' });
+    const manager = new WorktreeManager('/repo/project', {
+      worktreeRoot: '/tmp/shipcode-worktrees',
+    });
+
+    await expect(manager.create(12, 'missing trunk', 'develop')).rejects.toThrow(
+      "Cannot create worktree: base branch 'develop' does not exist locally or on origin",
+    );
   });
 
   it('forks from an already-remote base ref without double-prefixing or refetching', async () => {
@@ -206,6 +290,7 @@ branch refs/heads/shipyard/not-ours
       branch: 'shipcode/42-fix-openrouter-tier-1',
       baseRef: 'origin/main',
       baseStale: false,
+      baseConfirmedAbsent: false,
     });
 
     expect(gitMock.fetch).not.toHaveBeenCalled();
@@ -235,6 +320,7 @@ branch refs/heads/shipyard/not-ours
       branch: 'shipcode/42',
       baseRef: 'origin/main',
       baseStale: false,
+      baseConfirmedAbsent: false,
     });
   });
 
@@ -253,8 +339,9 @@ branch refs/heads/shipyard/not-ours
       branch: 'shipcode/42-fix-openrouter',
       baseRef: 'origin/main',
       baseStale: false,
+      baseConfirmedAbsent: false,
     });
-    expect(gitMock.fetch).toHaveBeenCalledWith('origin', 'main');
+    expect(gitMock.fetch).toHaveBeenCalledWith('origin', originRefspec('main'));
   });
 
   it('creates manual worktrees from the resolved default branch', async () => {
@@ -271,9 +358,10 @@ branch refs/heads/shipyard/not-ours
       branch: 'shipcode/thread-1',
       baseRef: 'origin/develop',
       baseStale: false,
+      baseConfirmedAbsent: false,
     });
 
-    expect(gitMock.fetch).toHaveBeenCalledWith('origin', 'develop');
+    expect(gitMock.fetch).toHaveBeenCalledWith('origin', originRefspec('develop'));
     expect(gitMock.raw).toHaveBeenLastCalledWith([
       '-c',
       'branch.autoSetupMerge=false',
@@ -301,6 +389,7 @@ branch refs/heads/shipyard/not-ours
       branch: 'shipcode/tighten-quick-flow',
       baseRef: 'origin/main',
       baseStale: false,
+      baseConfirmedAbsent: false,
     });
 
     expect(gitMock.raw).toHaveBeenLastCalledWith([
@@ -333,6 +422,7 @@ branch refs/heads/shipyard/not-ours
       branch: 'shipcode/auto-clean',
       baseRef: 'origin/main',
       baseStale: false,
+      baseConfirmedAbsent: false,
     });
 
     expect(gitMock.raw).toHaveBeenLastCalledWith([
@@ -364,6 +454,7 @@ branch refs/heads/shipyard/not-ours
       branch: 'shipcode/42-fix-openrouter-2',
       baseRef: 'origin/main',
       baseStale: false,
+      baseConfirmedAbsent: false,
     });
   });
 
@@ -383,6 +474,7 @@ branch refs/heads/shipyard/not-ours
       branch: 'shipcode/42-fix-openrouter-3',
       baseRef: 'origin/main',
       baseStale: false,
+      baseConfirmedAbsent: false,
     });
   });
 
@@ -402,6 +494,7 @@ branch refs/heads/shipyard/not-ours
       branch: 'shipcode/42-fix-openrouter-3',
       baseRef: 'origin/main',
       baseStale: false,
+      baseConfirmedAbsent: false,
     });
 
     gitMock.raw
@@ -427,6 +520,7 @@ branch refs/heads/shipyard/not-ours
       branch: 'shipcode/42-fix-openrouter-2',
       baseRef: 'origin/main',
       baseStale: false,
+      baseConfirmedAbsent: false,
     });
   });
 
@@ -445,6 +539,7 @@ branch refs/heads/shipyard/not-ours
       branch: 'shipcode/42-2',
       baseRef: 'origin/main',
       baseStale: false,
+      baseConfirmedAbsent: false,
     });
   });
 
@@ -463,6 +558,7 @@ branch refs/heads/shipyard/not-ours
       branch: 'shipcode/thread-1-3',
       baseRef: 'origin/main',
       baseStale: false,
+      baseConfirmedAbsent: false,
     });
   });
 
@@ -480,6 +576,7 @@ branch refs/heads/shipyard/not-ours
       branch: 'shipcode/thread-2-3',
       baseRef: 'origin/main',
       baseStale: false,
+      baseConfirmedAbsent: false,
     });
   });
 
@@ -501,6 +598,7 @@ branch refs/heads/shipyard/not-ours
         branch: 'shipcode/tighten-quick-flow-2',
         baseRef: 'origin/main',
         baseStale: false,
+        baseConfirmedAbsent: false,
       });
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
