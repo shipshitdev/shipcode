@@ -2,11 +2,15 @@
 
 import '@testing-library/jest-dom/vitest';
 import type { GitHubIssueCacheRecord, ReviewFindingRecord } from '@shipcode/shared';
-import { cleanup, render, screen, within } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { IssueDetailTabs } from './IssueDetailTabs';
 
-vi.mock('./CommentsTab', () => ({ CommentsTab: () => <div>comments tab</div> }));
+vi.mock('./CommentsTab', () => ({
+  CommentsTab: ({ issueNumber }: { issueNumber: number }) => (
+    <input aria-label="comment draft" data-issue-number={issueNumber} />
+  ),
+}));
 vi.mock('./ConsoleTab', () => ({ ConsoleTab: () => <div>console tab</div> }));
 vi.mock('./ConversationsTab', () => ({ ConversationsTab: () => <div>conversations tab</div> }));
 vi.mock('./DiffTab', () => ({ DiffTab: () => <div>diff tab</div> }));
@@ -98,13 +102,14 @@ function makeFinding(overrides: Partial<ReviewFindingRecord> = {}): ReviewFindin
   };
 }
 
-function renderTabs(
+function tabsElement(
   activeThreadId: string | null = 'thread-1',
   reviewFindings: ReviewFindingRecord[] = [],
+  activeIssue: GitHubIssueCacheRecord = makeIssue({ threadId: activeThreadId }),
 ) {
-  return render(
+  return (
     <IssueDetailTabs
-      activeIssue={makeIssue({ threadId: activeThreadId })}
+      activeIssue={activeIssue}
       activeTab="chat"
       activeThreadId={activeThreadId}
       approvedAwaitingExecution={false}
@@ -160,8 +165,15 @@ function renderTabs(
       onRefreshFromGithub={() => undefined}
       onRestoreCheckpoint={() => undefined}
       onStabilizePr={() => undefined}
-    />,
+    />
   );
+}
+
+function renderTabs(
+  activeThreadId: string | null = 'thread-1',
+  reviewFindings: ReviewFindingRecord[] = [],
+) {
+  return render(tabsElement(activeThreadId, reviewFindings));
 }
 
 describe('IssueDetailTabs', () => {
@@ -187,5 +199,35 @@ describe('IssueDetailTabs', () => {
     ]);
 
     expect(within(screen.getByTestId('issue-context-findings')).getByText('1')).toBeInTheDocument();
+  });
+
+  it('does not mount collapsed card content until the card is opened', () => {
+    renderTabs('thread-1');
+
+    expect(screen.getByText('issue tab')).toBeInTheDocument();
+    expect(screen.queryByLabelText('comment draft')).not.toBeInTheDocument();
+    expect(screen.queryByText('runs tab')).not.toBeInTheDocument();
+    expect(screen.queryByText('conversations tab')).not.toBeInTheDocument();
+
+    fireEvent.click(within(screen.getByTestId('issue-context-runs')).getByRole('button'));
+
+    expect(screen.getByText('runs tab')).toBeInTheDocument();
+  });
+
+  it('resets card state when the active issue changes', () => {
+    const first = makeIssue({ id: 'issue-1', issueNumber: 1, threadId: 'thread-1' });
+    const second = makeIssue({ id: 'issue-2', issueNumber: 2, threadId: 'thread-2' });
+    const { rerender } = render(tabsElement('thread-1', [], first));
+
+    fireEvent.click(within(screen.getByTestId('issue-context-comments')).getByRole('button'));
+    const draft = screen.getByLabelText('comment draft') as HTMLInputElement;
+    fireEvent.change(draft, { target: { value: 'draft for issue 1' } });
+    expect(draft.value).toBe('draft for issue 1');
+
+    rerender(tabsElement('thread-2', [], second));
+
+    const next = screen.getByLabelText('comment draft') as HTMLInputElement;
+    expect(next.dataset.issueNumber).toBe('2');
+    expect(next.value).toBe('');
   });
 });

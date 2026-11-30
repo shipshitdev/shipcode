@@ -444,8 +444,11 @@ describe('GhCli', () => {
       expect(mockExecFileAsync).toHaveBeenCalledWith(
         'gh',
         expect.arrayContaining(['issue', 'list', '--state', 'open', '--limit', '1000']),
-        ghExecOptions,
+        { ...ghExecOptions, maxBuffer: expect.any(Number) },
       );
+      // Bodies for 1000 issues overflow execFile's 1 MiB default.
+      const options = mockExecFileAsync.mock.calls[0][2] as { maxBuffer: number };
+      expect(options.maxBuffer).toBeGreaterThan(1024 * 1024);
     });
 
     it('returns empty array for empty response', async () => {

@@ -470,7 +470,10 @@ export class WorktreeManager {
 
   private async fetchOriginBranch(branch: string): Promise<string | null> {
     try {
-      await this.git.fetch('origin', branch);
+      // Explicit refspec: a bare `fetch origin <branch>` follows
+      // `remote.origin.fetch`, which a custom mapping can point away from
+      // `refs/remotes/origin/*`, leaving the `origin/<branch>` we return stale.
+      await this.git.fetch('origin', `+refs/heads/${branch}:refs/remotes/origin/${branch}`);
       return `origin/${branch}`;
     } catch {
       return null;

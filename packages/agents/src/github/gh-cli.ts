@@ -27,6 +27,9 @@ import {
 
 const execFileAsync = promisify(execFile);
 
+// `gh issue list` output with bodies for up to 1000 issues; execFile defaults to 1 MiB.
+const ISSUE_LIST_MAX_BUFFER_BYTES = 64 * 1024 * 1024;
+
 export type PrReviewEvent = 'approve' | 'request-changes' | 'comment';
 
 export interface SubmitPrReviewResult {
@@ -442,7 +445,8 @@ export class GhCli {
     const { stdout } = await execFileAsync(
       'gh',
       ['issue', 'list', '--state', 'open', '--json', jsonFields, '--limit', '1000'],
-      { cwd: this.cwd, env: this.env },
+      // Up to 1000 issues including bodies easily exceeds execFile's 1 MiB default.
+      { cwd: this.cwd, env: this.env, maxBuffer: ISSUE_LIST_MAX_BUFFER_BYTES },
     );
 
     const raw = JSON.parse(stdout) as Record<string, unknown>[];

@@ -197,16 +197,32 @@ describe('ensureIssueThread', () => {
 
     expect(queries.threads.create).not.toHaveBeenCalled();
     expect(mockCreateWorktree).not.toHaveBeenCalled();
+    expect(mockGetIssue).not.toHaveBeenCalled();
     expect(thread.worktreePath).toBe('/tmp/existing-worktree');
   });
 
-  it('refuses to create a worktree for a cached closed issue', async () => {
-    const queries = {
-      threads: { create: vi.fn() },
+  function makeCreateQueries(created = makeThread()) {
+    return {
+      threads: {
+        getById: vi.fn(() => created),
+        getByProjectAndGithubIssue: vi.fn(() => null),
+        create: vi.fn(() => created),
+        updateIssueContent: vi.fn(),
+        setGithubIssue: vi.fn(),
+        setWorktree: vi.fn((_id: string, branch: string, worktreePath: string) => {
+          created.worktreeBranch = branch;
+          created.worktreePath = worktreePath;
+        }),
+      },
       githubIssues: { linkThread: vi.fn(), updateState: vi.fn(), markClosedOnClose: vi.fn() },
-      settings: { get: vi.fn() },
+      settings: { get: vi.fn(() => ({ worktreeRoot: null, worktreeBranchFormat: null })) },
       projects: { updateGitInfo: vi.fn() },
     };
+  }
+
+  it('refuses to create a worktree for a cached closed issue when GitHub agrees', async () => {
+    mockGetIssue.mockResolvedValueOnce({ number: 12, title: 't', body: 'b', state: 'closed' });
+    const queries = makeCreateQueries();
 
     await expect(
       ensureIssueThread({
@@ -215,8 +231,46 @@ describe('ensureIssueThread', () => {
         issue: makeIssue({ state: 'closed' }) as never,
       }),
     ).rejects.toThrow('Issue #12 is closed on GitHub');
+    expect(queries.threads.create).not.toHaveBeenCalled();
+    expect(queries.githubIssues.markClosedOnClose).toHaveBeenCalledWith('issue-12');
     expect(mockCreateWorktree).not.toHaveBeenCalled();
-    expect(mockGetIssue).not.toHaveBeenCalled();
+  });
+
+  it('proceeds and heals the cache when a cached closed issue was reopened on GitHub', async () => {
+    const queries = makeCreateQueries();
+
+    const thread = await ensureIssueThread({
+      queries: queries as never,
+      project: makeProject() as never,
+      issue: makeIssue({ state: 'closed' }) as never,
+    });
+
+    expect(queries.githubIssues.updateState).toHaveBeenCalledWith('issue-12', 'open');
+    expect(queries.githubIssues.markClosedOnClose).not.toHaveBeenCalled();
+    expect(mockCreateWorktree).toHaveBeenCalledTimes(1);
+    expect(thread.worktreePath).toBe('/tmp/created-worktree');
+  });
+
+  it('falls back to the cached state when the GitHub lookup fails', async () => {
+    mockGetIssue.mockRejectedValue(new Error('offline'));
+
+    const closed = makeCreateQueries();
+    await expect(
+      ensureIssueThread({
+        queries: closed as never,
+        project: makeProject() as never,
+        issue: makeIssue({ id: 'issue-closed', state: 'closed' }) as never,
+      }),
+    ).rejects.toThrow('Issue #12 is closed on GitHub');
+    expect(closed.threads.create).not.toHaveBeenCalled();
+
+    const open = makeCreateQueries();
+    await ensureIssueThread({
+      queries: open as never,
+      project: makeProject() as never,
+      issue: makeIssue({ id: 'issue-open', state: 'open' }) as never,
+    });
+    expect(mockCreateWorktree).toHaveBeenCalledTimes(1);
   });
 
   it('heals the cache and refuses a worktree when GitHub says the issue is closed', async () => {
@@ -226,12 +280,7 @@ describe('ensureIssueThread', () => {
       body: 'Issue body',
       state: 'closed',
     });
-    const queries = {
-      threads: { create: vi.fn() },
-      githubIssues: { linkThread: vi.fn(), updateState: vi.fn(), markClosedOnClose: vi.fn() },
-      settings: { get: vi.fn() },
-      projects: { updateGitInfo: vi.fn() },
-    };
+    const queries = makeCreateQueries();
 
     await expect(
       ensureIssueThread({
@@ -242,6 +291,52 @@ describe('ensureIssueThread', () => {
     ).rejects.toThrow('Issue #12 is closed on GitHub');
     expect(queries.githubIssues.updateState).toHaveBeenCalledWith('issue-12', 'closed');
     expect(queries.githubIssues.markClosedOnClose).toHaveBeenCalledWith('issue-12');
+    expect(queries.threads.create).not.toHaveBeenCalled();
     expect(mockCreateWorktree).not.toHaveBeenCalled();
+  });
+
+  it('skips the GitHub lookup for quick-mode issues without a real number', async () => {
+    const queries = makeCreateQueries();
+
+    await ensureIssueThread({
+      queries: queries as never,
+      project: makeProject() as never,
+      issue: makeIssue({ id: 'quick-1', issueNumber: -1, state: 'open' }) as never,
+    });
+
+    expect(mockGetIssue).not.toHaveBeenCalled();
+    expect(mockCreateWorktree).toHaveBeenCalledTimes(1);
+  });
+
+  it('shares one in-flight run between concurrent callers for the same issue', async () => {
+    let release: () => void = () => {};
+    mockCreateWorktree.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          release = () =>
+            resolve({
+              branch: 'shipcode/12-issue-chat',
+              worktreePath: '/tmp/created-worktree',
+              baseRef: 'origin/master',
+              baseStale: false,
+            });
+        }),
+    );
+    const queries = makeCreateQueries();
+    const input = {
+      queries: queries as never,
+      project: makeProject() as never,
+      issue: makeIssue() as never,
+    };
+
+    const first = ensureIssueThread(input);
+    const second = ensureIssueThread(input);
+    await vi.waitFor(() => expect(mockCreateWorktree).toHaveBeenCalledTimes(1));
+    release();
+    const [a, b] = await Promise.all([first, second]);
+
+    expect(mockCreateWorktree).toHaveBeenCalledTimes(1);
+    expect(queries.threads.create).toHaveBeenCalledTimes(1);
+    expect(a).toBe(b);
   });
 });

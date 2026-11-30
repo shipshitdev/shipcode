@@ -5,7 +5,7 @@ import type {
   IntegrationStatus,
   Project,
 } from '@shipcode/shared';
-import { getProjectProviderWarnings } from '@shipcode/shared';
+import { clampError, getProjectProviderWarnings } from '@shipcode/shared';
 import {
   Badge,
   Button,
@@ -100,7 +100,8 @@ export function ProjectSwitcher() {
       invalidateProjects();
     },
     onError: (error: Error) => {
-      toast.error('Failed to archive project', error.message);
+      console.error('Failed to archive project', error);
+      toast.error('Failed to archive project', clampError(error));
     },
   });
 
@@ -114,7 +115,8 @@ export function ProjectSwitcher() {
       invalidateProjects();
     },
     onError: (error: Error) => {
-      toast.error('Failed to remove project', error.message);
+      console.error('Failed to remove project', error);
+      toast.error('Failed to remove project', clampError(error));
     },
   });
 
@@ -137,7 +139,8 @@ export function ProjectSwitcher() {
         .catch(() => {});
     },
     onError: (error: Error) => {
-      toast.error('Failed to relink project', error.message);
+      console.error('Failed to relink project', error);
+      toast.error('Failed to relink project', clampError(error));
     },
   });
 

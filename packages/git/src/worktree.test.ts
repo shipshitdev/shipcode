@@ -19,6 +19,10 @@ vi.mock('simple-git', () => ({
 
 import { WorktreeManager } from './worktree';
 
+function originRefspec(branch: string): string {
+  return `+refs/heads/${branch}:refs/remotes/origin/${branch}`;
+}
+
 describe('WorktreeManager', () => {
   const defaultUntitledIssueWorktreePath = path.join(
     os.homedir(),
@@ -144,7 +148,7 @@ branch refs/heads/shipyard/not-ours
     });
 
     // Freshens the base from origin before forking.
-    expect(gitMock.fetch).toHaveBeenCalledWith('origin', 'main');
+    expect(gitMock.fetch).toHaveBeenCalledWith('origin', originRefspec('main'));
     expect(gitMock.raw).toHaveBeenNthCalledWith(1, ['worktree', 'prune']);
     expect(gitMock.raw).toHaveBeenNthCalledWith(3, [
       '-c',
@@ -214,8 +218,8 @@ branch refs/heads/shipyard/not-ours
       baseStale: false,
     });
 
-    expect(gitMock.fetch).toHaveBeenNthCalledWith(1, 'origin', 'develop');
-    expect(gitMock.fetch).toHaveBeenNthCalledWith(2, 'origin', 'master');
+    expect(gitMock.fetch).toHaveBeenNthCalledWith(1, 'origin', originRefspec('develop'));
+    expect(gitMock.fetch).toHaveBeenNthCalledWith(2, 'origin', originRefspec('master'));
     expect(gitMock.raw).toHaveBeenLastCalledWith([
       '-c',
       'branch.autoSetupMerge=false',
@@ -308,7 +312,7 @@ branch refs/heads/shipyard/not-ours
       baseRef: 'origin/main',
       baseStale: false,
     });
-    expect(gitMock.fetch).toHaveBeenCalledWith('origin', 'main');
+    expect(gitMock.fetch).toHaveBeenCalledWith('origin', originRefspec('main'));
   });
 
   it('creates manual worktrees from the resolved default branch', async () => {
@@ -327,7 +331,7 @@ branch refs/heads/shipyard/not-ours
       baseStale: false,
     });
 
-    expect(gitMock.fetch).toHaveBeenCalledWith('origin', 'develop');
+    expect(gitMock.fetch).toHaveBeenCalledWith('origin', originRefspec('develop'));
     expect(gitMock.raw).toHaveBeenLastCalledWith([
       '-c',
       'branch.autoSetupMerge=false',

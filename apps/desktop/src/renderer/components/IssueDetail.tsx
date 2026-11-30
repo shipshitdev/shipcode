@@ -1720,6 +1720,7 @@ function useIssueDetailView() {
           data-issue-detail-scroll-region
         >
           <IssueChatTab
+            key={activeIssue.id}
             threadId={activeThreadId}
             projectId={activeProjectId ?? ''}
             issueNumber={activeIssue.issueNumber}

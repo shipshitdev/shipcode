@@ -114,7 +114,7 @@ function ContextCard({
         onOpenChange={(next) => onOpenChange(value, next)}
         contentClassName="max-h-80 overflow-y-auto"
       >
-        {children}
+        {open ? children : null}
       </CollapsibleSection>
     </div>
   );
@@ -176,7 +176,7 @@ export function IssueDetailTabs(props: IssueDetailTabsProps) {
   }
 
   return (
-    <div className="space-y-3" data-testid="issue-context-cards">
+    <div key={activeIssue.id} className="space-y-3" data-testid="issue-context-cards">
       <ContextCard
         value="prd"
         title="Issue"

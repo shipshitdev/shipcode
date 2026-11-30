@@ -2,22 +2,46 @@ import { GhCli } from '@shipcode/agents';
 import { WorktreeManager } from '@shipcode/git';
 import {
   type GitHubIssueCacheRecord,
+  isRealGithubIssueNumber,
   type Project,
   THREAD_KIND,
   type Thread,
 } from '@shipcode/shared';
 import type { Queries } from './ipc/types';
 
-export async function ensureIssueThread(input: {
+type EnsureIssueThreadInput = {
   queries: Queries;
   project: Project;
   issue: GitHubIssueCacheRecord;
-}): Promise<Thread> {
-  await assertIssueIsOpenForWorktree(input);
+};
 
+// Thread + worktree creation awaits git between its reads and writes, so two
+// concurrent callers for the same issue would each create a worktree and the
+// second `setWorktree` would overwrite the first. Share one in-flight run per
+// issue; later callers receive that run's thread.
+const inFlightByIssueId = new Map<string, Promise<Thread>>();
+
+export function ensureIssueThread(input: EnsureIssueThreadInput): Promise<Thread> {
+  const key = input.issue.id;
+  const pending = inFlightByIssueId.get(key);
+  if (pending) return pending;
+
+  const run = ensureIssueThreadOnce(input).finally(() => {
+    inFlightByIssueId.delete(key);
+  });
+  inFlightByIssueId.set(key, run);
+  return run;
+}
+
+async function ensureIssueThreadOnce(input: EnsureIssueThreadInput): Promise<Thread> {
   const existing = input.issue.threadId
     ? input.queries.threads.getById(input.issue.threadId)
     : input.queries.threads.getByProjectAndGithubIssue(input.project.id, input.issue.issueNumber);
+
+  // Starting work in an existing worktree stays local: no GitHub lookup.
+  // The closed-issue guard only gates creating a thread or a worktree.
+  if (!existing?.worktreePath) await assertIssueIsOpenForWorktree(input);
+
   let thread =
     existing ??
     input.queries.threads.create(
@@ -62,21 +86,28 @@ function persistResolvedDefaultBranch(
   input.queries.projects.updateGitInfo(input.project.id, input.project.gitRemote, resolved);
 }
 
-async function assertIssueIsOpenForWorktree(input: {
-  queries: Queries;
-  project: Project;
-  issue: GitHubIssueCacheRecord;
-}): Promise<void> {
-  if (input.issue.state === 'closed') {
-    throw closedIssueWorktreeError(input.issue.issueNumber);
+async function assertIssueIsOpenForWorktree(input: EnsureIssueThreadInput): Promise<void> {
+  // Quick-mode rows carry a sentinel number and have no GitHub issue to check.
+  if (!isRealGithubIssueNumber(input.issue.issueNumber)) return;
+
+  // The cache can lag GitHub in both directions, so GitHub's answer wins. When
+  // it cannot be reached, only a cached `closed` refuses; an open issue proceeds.
+  let liveState: 'open' | 'closed';
+  try {
+    liveState = (await new GhCli(input.project.path).getIssue(input.issue.issueNumber)).state;
+  } catch {
+    if (input.issue.state === 'closed') throw closedIssueWorktreeError(input.issue.issueNumber);
+    return;
   }
 
-  const live = await new GhCli(input.project.path).getIssue(input.issue.issueNumber);
-  if (live.state !== 'closed') return;
-
-  input.queries.githubIssues.updateState(input.issue.id, 'closed');
-  input.queries.githubIssues.markClosedOnClose(input.issue.id);
-  throw closedIssueWorktreeError(input.issue.issueNumber);
+  if (liveState === 'closed') {
+    if (input.issue.state !== 'closed')
+      input.queries.githubIssues.updateState(input.issue.id, 'closed');
+    input.queries.githubIssues.markClosedOnClose(input.issue.id);
+    throw closedIssueWorktreeError(input.issue.issueNumber);
+  }
+  if (input.issue.state === 'closed')
+    input.queries.githubIssues.updateState(input.issue.id, 'open');
 }
 
 function closedIssueWorktreeError(issueNumber: number): Error {
