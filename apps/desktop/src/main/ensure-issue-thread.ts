@@ -73,15 +73,21 @@ async function ensureIssueThreadOnce(input: EnsureIssueThreadInput): Promise<Thr
     input.project.defaultBranch,
   );
   input.queries.threads.setWorktree(thread.id, created.branch, created.worktreePath);
-  persistResolvedDefaultBranch(input, created.baseRef);
+  persistResolvedDefaultBranch(input, created);
   return input.queries.threads.getById(thread.id) ?? thread;
 }
 
+/**
+ * Heal the stored default branch only when origin confirmed the old one is gone
+ * and the worktree forked from a remote-tracking ref. A fallback caused by an
+ * unreachable origin, or a stale local ref, must not rewrite project config.
+ */
 function persistResolvedDefaultBranch(
   input: { queries: Queries; project: Project },
-  baseRef: string | undefined,
+  created: { baseRef?: string; baseConfirmedAbsent?: boolean },
 ): void {
-  const resolved = baseRef?.replace(/^origin\//, '').trim();
+  if (!created.baseConfirmedAbsent || !created.baseRef?.startsWith('origin/')) return;
+  const resolved = created.baseRef.replace(/^origin\//, '').trim();
   if (!resolved || resolved === input.project.defaultBranch) return;
   input.queries.projects.updateGitInfo(input.project.id, input.project.gitRemote, resolved);
 }

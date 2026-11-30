@@ -3,6 +3,7 @@
 import '@testing-library/jest-dom/vitest';
 import type { GitHubIssueCacheRecord, ReviewFindingRecord } from '@shipcode/shared';
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import type { ComponentProps } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { IssueDetailTabs } from './IssueDetailTabs';
 
@@ -106,6 +107,7 @@ function tabsElement(
   activeThreadId: string | null = 'thread-1',
   reviewFindings: ReviewFindingRecord[] = [],
   activeIssue: GitHubIssueCacheRecord = makeIssue({ threadId: activeThreadId }),
+  extraProps: Partial<ComponentProps<typeof IssueDetailTabs>> = {},
 ) {
   return (
     <IssueDetailTabs
@@ -165,6 +167,7 @@ function tabsElement(
       onRefreshFromGithub={() => undefined}
       onRestoreCheckpoint={() => undefined}
       onStabilizePr={() => undefined}
+      {...extraProps}
     />
   );
 }
@@ -229,5 +232,45 @@ describe('IssueDetailTabs', () => {
     const next = screen.getByLabelText('comment draft') as HTMLInputElement;
     expect(next.dataset.issueNumber).toBe('2');
     expect(next.value).toBe('');
+  });
+
+  it('opens the comments card once per composer request, not on every parent render', () => {
+    const issue = makeIssue({ threadId: 'thread-1' });
+    const firstHandler = vi.fn();
+    const { rerender } = render(
+      tabsElement('thread-1', [], issue, {
+        commentComposerRequestId: 1,
+        onActiveTabChange: firstHandler,
+      }),
+    );
+
+    expect(screen.getByLabelText('comment draft')).toBeInTheDocument();
+    expect(firstHandler).toHaveBeenCalledWith('comments');
+
+    fireEvent.click(within(screen.getByTestId('issue-context-comments')).getByRole('button'));
+    expect(screen.queryByLabelText('comment draft')).not.toBeInTheDocument();
+
+    // A parent re-render hands down a fresh inline callback with the same request id.
+    const secondHandler = vi.fn();
+    rerender(
+      tabsElement('thread-1', [], issue, {
+        commentComposerRequestId: 1,
+        onActiveTabChange: secondHandler,
+      }),
+    );
+
+    expect(screen.queryByLabelText('comment draft')).not.toBeInTheDocument();
+    expect(secondHandler).not.toHaveBeenCalled();
+
+    // A new request re-opens the card.
+    rerender(
+      tabsElement('thread-1', [], issue, {
+        commentComposerRequestId: 2,
+        onActiveTabChange: secondHandler,
+      }),
+    );
+
+    expect(screen.getByLabelText('comment draft')).toBeInTheDocument();
+    expect(secondHandler).toHaveBeenCalledWith('comments');
   });
 });

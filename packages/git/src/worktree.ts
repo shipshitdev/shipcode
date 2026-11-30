@@ -36,6 +36,13 @@ export interface WorktreeCreateResult {
    * ref. Callers should surface a "base may be stale" warning to the user.
    */
   baseStale: boolean;
+  /**
+   * True only when the requested base was missing locally and `ls-remote`
+   * confirmed it is gone from origin, so a fallback fork reflects a real branch
+   * rename rather than a transient fetch failure. Only then is it safe for
+   * callers to treat the fallback as the project's new default branch.
+   */
+  baseConfirmedAbsent: boolean;
 }
 
 export interface WorktreeManagerOptions {
@@ -211,7 +218,11 @@ export class WorktreeManager {
     // Fork from the freshest remote tip, not a possibly-stale local ref.
     // Resolve once, before the retry loop, so a concurrent-collision retry
     // never re-fetches.
-    const { ref: forkRef, stale: baseStale } = await this.resolveForkBase(base);
+    const {
+      ref: forkRef,
+      stale: baseStale,
+      confirmedAbsent: baseConfirmedAbsent,
+    } = await this.resolveForkBase(base);
 
     // Retry loop: if a concurrent start grabs the branch between our check
     // and the actual `worktree add`, bump the suffix and try again.
@@ -235,7 +246,7 @@ export class WorktreeManager {
           worktreePath,
           forkRef,
         ]);
-        return { worktreePath, branch, baseRef: forkRef, baseStale };
+        return { worktreePath, branch, baseRef: forkRef, baseStale, baseConfirmedAbsent };
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         const isCollision = /already exists|is already checked out/i.test(msg);
@@ -438,13 +449,19 @@ export class WorktreeManager {
    * repo moved to `master`), try the real default, then `main`/`master`, rather
    * than handing `git worktree add` an unresolvable name.
    */
-  private async resolveForkBase(base: string): Promise<{ ref: string; stale: boolean }> {
+  private async resolveForkBase(
+    base: string,
+  ): Promise<{ ref: string; stale: boolean; confirmedAbsent: boolean }> {
     // Already a remote-tracking ref: nothing to freshen locally, use as-is.
-    if (base.startsWith('origin/')) return { ref: base, stale: false };
+    if (base.startsWith('origin/')) return { ref: base, stale: false, confirmedAbsent: false };
 
     const fromRemote = await this.fetchOriginBranch(base);
-    if (fromRemote) return { ref: fromRemote, stale: false };
-    if (await this.commitExists(base)) return { ref: base, stale: true };
+    if (fromRemote) return { ref: fromRemote, stale: false, confirmedAbsent: false };
+    if (await this.commitExists(base)) return { ref: base, stale: true, confirmedAbsent: false };
+
+    // Neither fetchable nor local. Distinguish "branch deleted on origin" from
+    // "origin unreachable" before any fallback is reported as a rename.
+    const confirmedAbsent = await this.remoteBranchConfirmedAbsent(base);
 
     const fallbacks: string[] = [];
     const push = (name: string) => {
@@ -459,13 +476,28 @@ export class WorktreeManager {
 
     for (const candidate of fallbacks) {
       const remote = await this.fetchOriginBranch(candidate);
-      if (remote) return { ref: remote, stale: false };
-      if (await this.commitExists(candidate)) return { ref: candidate, stale: true };
+      if (remote) return { ref: remote, stale: false, confirmedAbsent };
+      if (await this.commitExists(candidate)) {
+        return { ref: candidate, stale: true, confirmedAbsent };
+      }
     }
 
     throw new Error(
       `Cannot create worktree: base branch '${base}' does not exist locally or on origin`,
     );
+  }
+
+  /**
+   * True only when origin answered and has no such branch. A failed
+   * `ls-remote` (offline, auth) is unknown, not absent.
+   */
+  private async remoteBranchConfirmedAbsent(branch: string): Promise<boolean> {
+    try {
+      const out = await this.git.raw(['ls-remote', '--heads', 'origin', branch]);
+      return typeof out === 'string' && out.trim() === '';
+    } catch {
+      return false;
+    }
   }
 
   private async fetchOriginBranch(branch: string): Promise<string | null> {

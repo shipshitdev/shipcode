@@ -6,6 +6,7 @@ const mockCreateWorktree = vi.hoisted(() =>
     worktreePath: '/tmp/created-worktree',
     baseRef: 'origin/master',
     baseStale: false,
+    baseConfirmedAbsent: false,
   })),
 );
 const mockGetIssue = vi.hoisted(() =>
@@ -122,12 +123,29 @@ describe('ensureIssueThread', () => {
     expect(thread.worktreePath).toBe('/tmp/created-worktree');
   });
 
-  it('heals a stale project defaultBranch when the worktree forked from a different ref', async () => {
+  const forkedBaseCases = [
+    {
+      name: 'heals a stale project defaultBranch when origin confirmed the old base is gone',
+      fork: { baseRef: 'origin/master', baseStale: false, baseConfirmedAbsent: true },
+      healed: true,
+    },
+    {
+      name: 'keeps defaultBranch when the fallback was not confirmed absent on origin',
+      fork: { baseRef: 'origin/master', baseStale: false, baseConfirmedAbsent: false },
+      healed: false,
+    },
+    {
+      name: 'keeps defaultBranch when the fallback forked from a stale local ref',
+      fork: { baseRef: 'master', baseStale: true, baseConfirmedAbsent: true },
+      healed: false,
+    },
+  ];
+
+  it.each(forkedBaseCases)('$name', async ({ fork, healed }) => {
     mockCreateWorktree.mockResolvedValueOnce({
       branch: 'shipcode/12-issue-chat',
       worktreePath: '/tmp/created-worktree',
-      baseRef: 'origin/master',
-      baseStale: false,
+      ...fork,
     });
     const created = makeThread();
     const queries = {
@@ -158,11 +176,15 @@ describe('ensureIssueThread', () => {
       issue: makeIssue() as never,
     });
 
-    expect(queries.projects.updateGitInfo).toHaveBeenCalledWith(
-      'project-1',
-      'https://github.com/shipshitdev/shipcode.git',
-      'master',
-    );
+    if (healed) {
+      expect(queries.projects.updateGitInfo).toHaveBeenCalledWith(
+        'project-1',
+        'https://github.com/shipshitdev/shipcode.git',
+        'master',
+      );
+    } else {
+      expect(queries.projects.updateGitInfo).not.toHaveBeenCalled();
+    }
   });
 
   it('reuses an existing linked thread with a worktree', async () => {
@@ -319,6 +341,7 @@ describe('ensureIssueThread', () => {
               worktreePath: '/tmp/created-worktree',
               baseRef: 'origin/master',
               baseStale: false,
+              baseConfirmedAbsent: false,
             });
         }),
     );

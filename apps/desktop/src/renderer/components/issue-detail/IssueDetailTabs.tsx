@@ -14,7 +14,7 @@ import type {
   Thread,
 } from '@shipcode/shared';
 import { CollapsibleSection } from '@shipcode/ui';
-import { type ReactNode, useEffect, useState } from 'react';
+import { type ReactNode, useEffect, useRef, useState } from 'react';
 import { CommentsTab } from './CommentsTab';
 import { ConsoleTab } from './ConsoleTab';
 import { ConversationsTab } from './ConversationsTab';
@@ -154,8 +154,15 @@ export function IssueDetailTabs(props: IssueDetailTabsProps) {
   const openFindings = reviewFindings.filter((finding) => finding.status === 'open').length;
   const [openCards, setOpenCards] = useState<Set<IssueDetailTab>>(() => new Set(['prd']));
 
+  // The parent passes `onActiveTabChange` as an inline arrow, so the effect
+  // re-runs on every parent render. Track the handled request id so a request
+  // opens the comments card once and cannot re-open it after the user closes it.
+  const handledCommentRequestRef = useRef<number | null>(null);
+
   useEffect(() => {
     if (!commentComposerRequestId) return;
+    if (handledCommentRequestRef.current === commentComposerRequestId) return;
+    handledCommentRequestRef.current = commentComposerRequestId;
     setOpenCards((current) => {
       if (current.has('comments')) return current;
       const next = new Set(current);
