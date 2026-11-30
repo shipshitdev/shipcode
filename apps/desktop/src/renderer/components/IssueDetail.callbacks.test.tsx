@@ -572,11 +572,14 @@ function renderWithProviders() {
 
 const emptyListChannels = new Set([
   'activity:list-for-issue',
+  'agent-conversations:list-by-thread',
   'agent-conversations:list-thread',
   'checkpoint:list',
   'costs:list-for-issue',
   'diff:list',
   'feature-qa:list-by-thread',
+  'pipeline-runs:list-by-thread',
+  'pipeline:list-active',
   'plan:list',
   'plan:list-for-issue',
   'review-findings:list-thread',
@@ -1437,7 +1440,7 @@ describe('IssueDetail callback harness', () => {
 
     const { rerender } = renderWithProviders();
 
-    expect(await screen.findByText('active tab prd')).toBeInTheDocument();
+    expect(await screen.findByText('active tab chat')).toBeInTheDocument();
 
     useAppStore.setState({
       commentComposerRequest: { issueId: 'issue-1', requestId: 'request-1' },

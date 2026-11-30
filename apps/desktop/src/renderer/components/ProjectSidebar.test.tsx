@@ -67,7 +67,10 @@ function mockSidebarData(
 }
 
 async function openProjectSwitcher() {
-  fireEvent.click(await screen.findByTestId('project-switcher'));
+  const trigger = await screen.findByTestId('project-switcher');
+  if (trigger.getAttribute('aria-expanded') !== 'true') {
+    fireEvent.pointerDown(trigger);
+  }
 }
 
 async function openProjectActionsMenu() {
@@ -724,9 +727,9 @@ describe('ProjectSidebar', () => {
 
     await openProjectSwitcher();
     const acmePinnedButton = await screen.findByRole('menuitem', { name: /Acme/ });
-    const zedPinnedButton = screen.getByRole('button', { name: 'Zed' });
-    const alphaButton = screen.getByRole('button', { name: 'Alpha' });
-    const betaButton = screen.getByRole('button', { name: 'Beta' });
+    const zedPinnedButton = screen.getByRole('menuitem', { name: /Zed/ });
+    const alphaButton = screen.getByRole('menuitem', { name: /Alpha/ });
+    const betaButton = screen.getByRole('menuitem', { name: /Beta/ });
 
     expect(
       acmePinnedButton.compareDocumentPosition(zedPinnedButton) & Node.DOCUMENT_POSITION_FOLLOWING,
@@ -841,6 +844,7 @@ describe('ProjectSidebar', () => {
 
     renderWithProviders();
 
+    await openProjectSwitcher();
     expect(await screen.findByText('Missing')).toBeInTheDocument();
     expect(screen.getByTitle(`Project folder missing: ${project.path}`)).toBeInTheDocument();
 
@@ -973,7 +977,7 @@ describe('ProjectSidebar', () => {
 
     await openProjectSwitcher();
     const freshButton = await screen.findByRole('menuitem', { name: /Fresh/ });
-    const staleButton = screen.getByRole('button', { name: 'Stale' });
+    const staleButton = screen.getByRole('menuitem', { name: /Stale/ });
     expect(
       freshButton.compareDocumentPosition(staleButton) & Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
@@ -1032,12 +1036,13 @@ describe('ProjectSidebar', () => {
 
     renderWithProviders();
 
-    const invalidButton = (await screen.findAllByRole('button', { name: /ShipCode/ }))[0];
-    const olderButton = screen.getByRole('button', { name: 'Older' });
+    await openProjectSwitcher();
+    const invalidButton = (await screen.findAllByRole('menuitem', { name: /ShipCode/ }))[0];
+    const olderButton = screen.getByRole('menuitem', { name: /Older/ });
     expect(
       invalidButton.compareDocumentPosition(olderButton) & Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
-    expect(screen.getByText('Setup!')).toBeInTheDocument();
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' });
     fireEvent.click(screen.getByRole('button', { name: 'Back to workspace' }));
     expect(await screen.findByText('1')).toBeInTheDocument();
 

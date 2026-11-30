@@ -13,7 +13,7 @@ const mockGetIssue = vi.hoisted(() =>
     number: 12,
     title: 'Cover issue chat',
     body: 'Issue body',
-    state: 'open' as const,
+    state: 'open' as 'open' | 'closed',
   })),
 );
 
@@ -58,8 +58,8 @@ function makeThread(overrides: Record<string, unknown> = {}) {
     projectId: 'project-1',
     title: 'Cover issue chat',
     prompt: 'Issue body',
-    worktreeBranch: null,
-    worktreePath: null,
+    worktreeBranch: null as string | null,
+    worktreePath: null as string | null,
     ...overrides,
   };
 }

@@ -9,7 +9,7 @@ import { useAppStore } from '../stores/app-store';
 
 const THREAD_LOADING_KEYS = ['thread-loading-1', 'thread-loading-2', 'thread-loading-3'];
 
-const ATTENTION_STATUSES = new Set([
+const ATTENTION_STATUSES = new Set<string>([
   ISSUE_PIPELINE_STATUS.failed,
   ISSUE_PIPELINE_STATUS.paused,
   ISSUE_PIPELINE_STATUS.clarifying,

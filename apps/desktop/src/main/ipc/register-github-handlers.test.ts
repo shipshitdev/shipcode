@@ -1196,6 +1196,10 @@ describe('registerGitHubHandlers', () => {
     };
     listAllIssuesMock.mockResolvedValue([]);
     const queries = {
+      projects: {
+        getById: vi.fn(() => ({ ...baseProject, path: '/tmp' })),
+        updateGithubRepoIdentity: vi.fn(),
+      },
       githubIssues: buildGithubIssuesQueries(
         {
           list: vi.fn().mockReturnValueOnce([]).mockReturnValue([zombie]),
@@ -1203,6 +1207,7 @@ describe('registerGitHubHandlers', () => {
           upsert: vi.fn(),
           updateState: vi.fn(),
           markClosedOnClose: vi.fn(),
+          clearArchivedAt: vi.fn(),
           setPriority: vi.fn(),
           setIssueType: vi.fn(),
           archiveIssues: vi.fn(),

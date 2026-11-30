@@ -19,7 +19,7 @@ import { IssueDetail } from './IssueDetail';
 
 function openIssueContext(value: string) {
   const section = screen.getByTestId(`issue-context-${value}`);
-  const trigger = within(section).getByRole('button');
+  const [trigger] = within(section).getAllByRole('button');
   if (trigger.getAttribute('aria-expanded') !== 'true') {
     fireEvent.click(trigger);
   }
@@ -185,12 +185,16 @@ const makeVerification = (overrides: Partial<VerificationRecord> = {}): Verifica
 
 const emptyListChannels = new Set([
   'activity:list-for-issue',
+  'agent-conversations:list-by-thread',
   'agent-conversations:list-thread',
   'checkpoint:list',
   'costs:list-for-issue',
   'diff:list',
   'feature-qa:list-by-thread',
+  'github:list-comments',
   'github:list-issues',
+  'pipeline-runs:list-by-thread',
+  'pipeline:list-active',
   'plan:list',
   'plan:list-for-issue',
   'review-findings:list-thread',
@@ -613,7 +617,7 @@ describe('IssueDetail', () => {
     });
   });
 
-  it('renders clarification content inside the issue detail scroll region', async () => {
+  it('renders clarification content in the sidebar beside the conversation', async () => {
     const thread = makeThread({
       status: 'clarifying',
       clarificationRequest: {
@@ -655,13 +659,14 @@ describe('IssueDetail', () => {
       return defaultIssueDetailInvoke(channel) ?? args ?? null;
     });
 
-    const { container } = renderWithProviders();
+    renderWithProviders();
 
     const clarificationHeading = await screen.findByText('Answer these before planning continues');
-    const scrollRegion = container.querySelector('[data-issue-detail-scroll-region]');
+    const sidebar = screen.getByTestId('issue-detail-sidebar');
+    const scrollRegion = document.querySelector('[data-issue-detail-scroll-region]');
 
-    expect(scrollRegion).not.toBeNull();
-    expect(scrollRegion?.contains(clarificationHeading)).toBe(true);
+    expect(sidebar.contains(clarificationHeading)).toBe(true);
+    expect(scrollRegion?.contains(clarificationHeading)).toBe(false);
   });
 
   it('shows only the submitted clarification answers after planning resumes', async () => {
@@ -931,8 +936,10 @@ describe('IssueDetail', () => {
 
     renderWithProviders();
 
-    expect(await screen.findByText('Waiting')).toBeInTheDocument();
-    expect(screen.getByText(/Approval is already confirmed\./)).toBeInTheDocument();
+    expect(await screen.findByText(/Approval is already confirmed\./)).toBeInTheDocument();
+    expect(
+      within(screen.getByTestId('issue-context-actions')).getByText('Waiting'),
+    ).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Confirm' })).not.toBeInTheDocument();
   });
 
@@ -1106,7 +1113,7 @@ describe('IssueDetail', () => {
 
     openIssueContext('history');
 
-    fireEvent.click(screen.getByText('v1'));
+    fireEvent.click(await screen.findByText('v1'));
 
     await waitFor(() => {
       expect(invokeMock).toHaveBeenCalledWith('plan:get-by-id', { planId: currentThreadPlan.id });
@@ -1214,7 +1221,7 @@ describe('IssueDetail', () => {
 
     renderWithProviders();
 
-    const plannerTrigger = (await screen.findAllByRole('combobox'))[2];
+    const plannerTrigger = await screen.findByTestId('phase-provider-select-planner');
     fireEvent.click(plannerTrigger);
     fireEvent.click(await screen.findByText('GPT-5.4'));
 
@@ -1302,9 +1309,11 @@ describe('IssueDetail', () => {
 
     renderWithProviders();
 
-    openIssueContext('console');
+    const consoleCard = openIssueContext('console');
 
-    expect(await screen.findByText('console output from executor')).toBeInTheDocument();
+    expect(
+      await within(consoleCard).findByText('console output from executor'),
+    ).toBeInTheDocument();
     expect(invokeMock).toHaveBeenCalledWith('terminal:list', {
       threadId: thread.id,
       limit: 2000,

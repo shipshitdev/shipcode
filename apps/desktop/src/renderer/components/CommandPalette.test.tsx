@@ -375,7 +375,7 @@ describe('CommandPalette', () => {
     fireEvent.click(await screen.findByText('Pull Requests'));
     expect(useAppStore.getState().projectTab).toBe('pull-requests');
 
-    useAppStore.setState({ commandPaletteOpen: true });
+    useAppStore.setState({ commandPaletteOpen: true, settingsVisible: false });
     fireEvent.click(await screen.findByText('Settings'));
     expect(useAppStore.getState().settingsVisible).toBe(true);
 
