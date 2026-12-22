@@ -1,5 +1,5 @@
 ---
-model: haiku
+model: sonnet
 tools:
   - Read
   - Glob

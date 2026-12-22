@@ -70,7 +70,7 @@ Where things live:
 ## Sub-agents
 
 - Nine custom agents in `.claude/agents/` — use `subagent_type` to spawn.
-- **Routing:** `planner` (opus) for design, `explorer` (haiku) for research, specialists (`pipeline-dev`, `ui-dev`, `web-dev`) for domain work, `implementer` for cross-cutting, `test-writer` parallel with any implementer, `reviewer` post-implementation, `debugger` for root-cause investigation.
+- **Routing:** `planner` (opus) for design, `explorer` (sonnet) for research, specialists (`pipeline-dev`, `ui-dev`, `web-dev`) for domain work, `implementer` for cross-cutting, `test-writer` parallel with any implementer, `reviewer` when a review is requested, `debugger` for root-cause investigation.
 - See: `agents.md`.
 
 ## Further reading

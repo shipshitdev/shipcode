@@ -1,6 +1,5 @@
 # Vincent's working agreement — shipcode
 
-@~/.agents/memory/MEMORY.md
 @.agents/memory/MEMORY.md
 
 ## Working directory
