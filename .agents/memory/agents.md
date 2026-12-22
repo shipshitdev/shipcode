@@ -15,7 +15,7 @@ Nine custom sub-agents live in `.claude/agents/`. Use `subagent_type` matching t
 | Agent | Model | Mode | When to use |
 |-------|-------|------|-------------|
 | `planner` | opus | read-only | Architecture decisions, feature scoping, multi-file refactor plans, complex design tradeoffs |
-| `explorer` | haiku | read-only | Quick codebase research, grep, pattern finding, "where is X" / "how does X work" |
+| `explorer` | sonnet | read-only | Quick codebase research, grep, pattern finding, "where is X" / "how does X work" |
 | `implementer` | sonnet | full | General implementation spanning multiple packages or not fitting a specialist |
 | `pipeline-dev` | sonnet | full | Changes to `packages/pipeline`, `packages/agents`, `packages/git`, `packages/db` |
 | `ui-dev` | sonnet | full | Changes to `apps/desktop/src/renderer/` or `packages/ui/` |
@@ -27,11 +27,11 @@ Nine custom sub-agents live in `.claude/agents/`. Use `subagent_type` matching t
 ## Routing rules
 
 - **Start with `planner`** for any non-trivial feature or refactor. It produces a sequenced plan with parallel tracks.
-- **Use `explorer`** for all "find/read/understand" tasks. Cheapest agent — haiku model, read-only.
+- **Use `explorer`** for all "find/read/understand" tasks. Read-only.
 - **Pick the specialist** (`pipeline-dev`, `ui-dev`, `web-dev`) when the work is contained to one domain.
 - **Fall back to `implementer`** when work crosses domain boundaries or doesn't fit a specialist.
 - **Pair `test-writer` with any implementer** for parallel test writing during implementation.
-- **Use `reviewer`** after implementation, before committing. Or for reviewing external PRs.
+- **Use `reviewer`** when a review is requested, including reviews of external PRs.
 - **Use `debugger`** when something's broken and the cause isn't obvious.
 
 ## Parallel patterns
